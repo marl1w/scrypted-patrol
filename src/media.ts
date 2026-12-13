@@ -113,17 +113,23 @@ export function drawtextCheckArgs(fontFile?: string): string[] {
 
 /**
  * The decoder: the member's stream (its own ffmpeg input arguments, as its VideoCamera handed them out) to raw
- * frames, letterboxed into the output size at the output rate. `labelFile` draws its text top left.
+ * frames, letterboxed into the output size at the output rate. `labelFile` draws its text top left. With `hw` the
+ * decode and the scaling run on the GPU (VAAPI) and the output is the same: size, rate, letterbox, label, yuv420p.
  */
 /** the VAAPI render node (Intel iGPU on the box); the same flags Coral Guard decodes with */
 export const VAAPI_DEVICE = '/dev/dri/renderD128';
 /** stderr of an ffmpeg that failed because of VAAPI: that path falls back to software for good */
-export const HW_ERROR_RE = /vaapi|va_|hwaccel|hwupload|hwdownload|AVHWFramesContext|libva|surface/i;
+export const HW_ERROR_RE = /vaapi|va_|hwaccel|hwupload|hwdownload|AVHWFramesContext|libva|surface|Impossible to convert between the formats/i;
 
 export function decoderArgs(input: string[], f: OutputFormat, label?: { fontFile?: string; textFile: string }, hw = false): string[] {
+    const fit = `force_original_aspect_ratio=decrease:force_divisible_by=2`;
     const vf = [
         `fps=${f.fps}`,
-        `scale=${f.width}:${f.height}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
+        // GPU: decode and scale on the iGPU (VAAPI VPP), then copy only the small output-size frame back for the
+        // letterbox and the label. Decoding on the GPU but scaling on the CPU saved nothing (0.1.4): every full-size
+        // frame was copied back first.
+        ...(hw ? [`scale_vaapi=w=${f.width}:h=${f.height}:${fit}:format=nv12`, 'hwdownload', 'format=nv12']
+            : [`scale=${f.width}:${f.height}:${fit}`]),
         `pad=${f.width}:${f.height}:(ow-iw)/2:(oh-ih)/2`,
         'setsar=1',
     ];
@@ -132,8 +138,8 @@ export function decoderArgs(input: string[], f: OutputFormat, label?: { fontFile
     return [
         '-hide_banner', '-loglevel', 'error', '-nostdin',
         '-fflags', '+nobuffer+discardcorrupt',
-        // GPU decode into system memory (nv12): scaling stays on the CPU, the box's iGPU has no VAAPI scaler
-        ...(hw ? ['-hwaccel', 'vaapi', '-hwaccel_device', VAAPI_DEVICE, '-hwaccel_output_format', 'nv12'] : []),
+        // GPU decode into GPU surfaces: the scaler above takes them as they are
+        ...(hw ? ['-hwaccel', 'vaapi', '-hwaccel_device', VAAPI_DEVICE, '-hwaccel_output_format', 'vaapi'] : []),
         ...input,
         '-an', '-sn', '-dn',
         '-vf', vf.join(','),

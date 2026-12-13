@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blackFrame, countdownText, displayName, patternError, decoderArgs, drawtextCheckArgs, encoderArgs, FrameAssembler, frameSize, h264Level, parseSize, safePath } from '../src/media';
+import { blackFrame, countdownText, displayName, patternError, decoderArgs, drawtextCheckArgs, encoderArgs, FrameAssembler, frameSize, h264Level, HW_ERROR_RE, parseSize, safePath } from '../src/media';
 import { CameraTrigger, labelKey, parseClasses, sensorLabel } from '../src/triggers';
 
 const f = { width: 960, height: 540, fps: 7, bitrate: 1200 };
@@ -51,6 +51,23 @@ test('the decoder letterboxes the member stream to raw frames, label optional', 
     assert.deepEqual(a.slice(-5), ['-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1']);
     const l = decoderArgs(['-i', 'x'], f, { textFile: '/tmp/p/l.txt', fontFile: '/f.ttf' });
     assert.ok(l[l.indexOf('-vf') + 1].includes('drawtext=fontfile=/f.ttf:textfile=/tmp/p/l.txt:expansion=none'));
+});
+
+test('on the GPU the decoder decodes and scales there and hands back the same raw frames', () => {
+    const a = decoderArgs(['-rtsp_transport', 'tcp', '-i', 'rtsp://127.0.0.1:1/x'], f, undefined, true);
+    const at = (k: string) => a[a.indexOf(k) + 1];
+    assert.equal(at('-hwaccel'), 'vaapi');
+    assert.equal(at('-hwaccel_output_format'), 'vaapi', 'frames stay on the GPU for the scaler');
+    assert.ok(a.indexOf('-hwaccel') < a.indexOf('-i'));
+    assert.equal(at('-vf'), 'fps=7,scale_vaapi=w=960:h=540:force_original_aspect_ratio=decrease:force_divisible_by=2:format=nv12,hwdownload,format=nv12,pad=960:540:(ow-iw)/2:(oh-ih)/2,setsar=1');
+    assert.deepEqual(a.slice(-5), ['-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1']);
+    const l = decoderArgs(['-i', 'x'], f, { textFile: '/tmp/p/l.txt' }, true);
+    assert.ok(/hwdownload,format=nv12,pad=.*,setsar=1,drawtext=textfile=\/tmp\/p\/l.txt/.test(l[l.indexOf('-vf') + 1]), 'the label is drawn on the CPU, after the copy back');
+});
+
+test('a GPU format failure counts as a GPU failure', () => {
+    assert.ok(HW_ERROR_RE.test("Impossible to convert between the formats supported by the filter 'Parsed_fps_0' and the filter 'auto_scale_0'"));
+    assert.ok(!HW_ERROR_RE.test('Connection refused'));
 });
 
 test('a camera triggers on any configured input', () => {
@@ -113,7 +130,7 @@ test('display names: regex replacement, all matches, never empty, bad patterns i
     assert.equal(patternError('^villa_\\d+_'), undefined);
 });
 
-test('GPU (VAAPI) arguments: off by default; on, the encoder keeps the HomeKit-safe stream and the decoder only decodes on the GPU', () => {
+test('GPU (VAAPI) arguments: off by default; on, the encoder keeps the HomeKit-safe stream and the decoder decodes and scales on the GPU', () => {
     const f = { width: 960, height: 540, fps: 7, bitrate: 1500 } as any;
     assert.equal(encoderArgs(f).join(' ').includes('vaapi'), false, 'software unless asked');
     const e = encoderArgs(f, { fontFile: '/f.ttf', textFile: '/tmp/c.txt' }, true).join(' ');
@@ -121,7 +138,7 @@ test('GPU (VAAPI) arguments: off by default; on, the encoder keeps the HomeKit-s
     assert.match(e, /-vf drawtext=.*,format=nv12,hwupload -c:v h264_vaapi -profile:v main -level 3\.1 -bf 0 -g 7 /);
     assert.match(e, /-b:v 1500k -maxrate 1875k -bufsize 1875k -f mpegts/);
     const d = decoderArgs(['-rtsp_transport', 'tcp', '-i', 'rtsp://127.0.0.1:1/x'], f, undefined, true).join(' ');
-    assert.match(d, /-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format nv12 -rtsp_transport tcp -i /);
-    assert.match(d, /scale=960:540/, 'scaling stays on the CPU (no VAAPI scaler on this iGPU)');
+    assert.match(d, /-hwaccel vaapi -hwaccel_device \/dev\/dri\/renderD128 -hwaccel_output_format vaapi -rtsp_transport tcp -i /);
+    assert.match(d, /scale_vaapi=w=960:h=540:/, 'scaling on the GPU (VAAPI VPP)');
     assert.equal(decoderArgs(['-i', 'x'], f).join(' ').includes('hwaccel'), false);
 });

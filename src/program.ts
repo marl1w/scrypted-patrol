@@ -19,8 +19,8 @@ export interface ProgramDeps {
     hwaccel?(): boolean;
 }
 
-/** decoders on the GPU too when Hardware acceleration is on (off: measured no gain, see startDecoder) */
-const DECODE_ON_GPU = false;
+/** decoders on the GPU too when Hardware acceleration is on: decode and scale there (see decoderArgs) */
+const DECODE_ON_GPU = true;
 /** time allowed for a decoder's first frame, and longest silence of a running one */
 const FIRST_FRAME_MS = 15000;
 const STALL_MS = 10000;
@@ -296,8 +296,8 @@ export class Program {
         (async () => {
             const [ffmpeg, input, label] = await Promise.all([this.deps.ffmpegPath(), this.deps.input(camera), this.deps.label(camera)]);
             if (d.stopped) return;
-            // GPU decode measured on an Intel HD 530 (2026-11-20): no CPU saved (the CPU still scales, plus the copy back from the GPU),
-            // only GPU load next to other VAAPI users. The setting therefore moves the ENCODER only; decoderArgs keeps the option.
+            // GPU decode with the scaling on the GPU too (Intel HD 530, 10 s of a 896x512 20 fps member: 0.69 -> 0.60 CPU-s);
+            // decoding there but scaling on the CPU saved nothing (0.1.4). A GPU failure falls back to software for good.
             const hw = this.hwWanted() && !this.hwDecodeFailed && DECODE_ON_GPU;
             const proc = spawn(ffmpeg, decoderArgs(input, f, label, hw), { stdio: ['ignore', 'pipe', 'pipe'] });
             d.proc = proc;
